@@ -19,3 +19,7 @@ Stop any other copy first. Run `./scripts/install.sh` to register a launch agent
 ## Artwork and privacy
 
 The service searches Apple's catalog for track links and artwork. If no cover is available, it uploads embedded artwork to [Litterbox](https://litterbox.catbox.moe/) for one hour. Lookup results are cached locally in SQLite.
+
+## Upstream changes
+
+[Upstream changes](.github/workflows/upstream.yml) checks NextFire's `main` branch daily at 08:17 UTC or on manual dispatch. It opens one issue per batch of new commits, skipping Renovate. Review the linked changes and port anything useful by hand. Closing a report keeps its place in the history.

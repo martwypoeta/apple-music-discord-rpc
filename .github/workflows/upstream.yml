@@ -1,0 +1,75 @@
+name: Upstream changes
+
+on:
+  schedule:
+    - cron: "17 8 * * *"
+  workflow_dispatch:
+
+permissions:
+  issues: write
+
+concurrency: upstream-changes
+
+jobs:
+  notify:
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      - uses: actions/github-script@3a2844b7e9c422d3c10d287c895573f7108da1b3 # v9.0.0
+        with:
+          script: |
+            const upstream = { owner: "NextFire", repo: "apple-music-discord-rpc" };
+            const url = "https://github.com/NextFire/apple-music-discord-rpc";
+            // Last upstream commit included in the original Node.js port.
+            let base = "a6d910bd0a018425d776493b26e3ee14dbafe366";
+
+            // Closed reports still count. Only trust markers from our Actions bot.
+            const issues = github.paginate.iterator(github.rest.issues.listForRepo, {
+              ...context.repo, creator: "github-actions[bot]", state: "all",
+              sort: "created", direction: "desc", per_page: 100,
+            });
+            for await (const { data } of issues) {
+              const marker = data.flatMap(i => i.pull_request ? [] : [i.body])
+                .map(body => body?.match(/^<!-- nextfire-main: ([0-9a-f]{40}) -->/))
+                .find(Boolean);
+              if (marker) {
+                base = marker[1];
+                break;
+              }
+            }
+
+            const { data: { sha: head } } = await github.rest.repos.getCommit({
+              ...upstream, ref: "main",
+            });
+            if (head === base) return core.info("Upstream is unchanged.");
+
+            const changes = [];
+            for (let page = 1; ; page++) {
+              const { data } = await github.request("GET /repos/{owner}/{repo}/compare/{basehead}", {
+                ...upstream, basehead: base + "..." + head, page, per_page: 100,
+              });
+              if (data.status !== "ahead") {
+                return core.setFailed("Upstream history changed. Review the comparison manually.");
+              }
+              for (const { sha, author, commit } of data.commits) {
+                const bot = /^renovate(?:\[bot\])?$/i;
+                if (bot.test(author?.login) || bot.test(commit.author?.name)) continue;
+                const subject = commit.message.split("\n")[0].slice(0, 160).replaceAll("`", "'");
+                changes.push(`- [${sha.slice(0, 7)}](${url}/commit/${sha}) \`${subject}\``);
+              }
+              if (page * 100 >= data.total_commits) break;
+            }
+            if (!changes.length) return core.info("Only Renovate commits.");
+
+            await github.rest.issues.create({
+              ...context.repo,
+              title: "Review upstream changes through " + head.slice(0, 7),
+              body: [
+                `<!-- nextfire-main: ${head} -->`,
+                `@${context.repo.owner} New commits on NextFire's main branch are ready for review.`,
+                "",
+                ...changes.slice(0, 100),
+                changes.length > 100 ? "See the full comparison for the remaining commits." : "",
+                `[Full comparison](${url}/compare/${base}...${head})`,
+              ].join("\n"),
+            });

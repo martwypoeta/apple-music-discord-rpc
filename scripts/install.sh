@@ -1,25 +1,28 @@
-#!/bin/sh -xe
-# cd to project root
-cd "$(dirname "$0")"
-cd ..
+#!/bin/sh
+set -eu
 
-DENO_PATH="$(which deno)"
-if [ -z "$DENO_PATH" ]; then
-  echo --- Deno not found. Please install Deno first and add it to your PATH.
+cd "$(dirname "$0")/.."
+node_path="$(command -v node || true)"
+if [ -z "$node_path" ] || ! "$node_path" -e 'process.exit(+process.versions.node.split(".")[0] < 24)'; then
+  echo "Install Node.js 24+ and put it on PATH." >&2
   exit 1
 fi
-DENO_PATH_DIR="$(dirname "$DENO_PATH")"
 
-./scripts/uninstall.sh
-
-echo --- Copy launch agent plist
-mkdir ~/Library/LaunchAgents/ || true
-cp -f scripts/moe.yuru.music-rpc.plist ~/Library/LaunchAgents/
-xattr -d com.apple.quarantine ~/Library/LaunchAgents/moe.yuru.music-rpc.plist
-echo --- Edit launch agent plist
-# /usr/bin is for osascript
-plutil -replace EnvironmentVariables.PATH -string "$DENO_PATH_DIR:/usr/bin" ~/Library/LaunchAgents/moe.yuru.music-rpc.plist
-plutil -replace WorkingDirectory -string "$(pwd)" ~/Library/LaunchAgents/moe.yuru.music-rpc.plist
-echo --- Load launch agent
-launchctl load ~/Library/LaunchAgents/moe.yuru.music-rpc.plist
-echo --- INSTALL SUCCESS
+label=io.github.martwypoeta.music-rpc
+domain="gui/$(id -u)"
+folder="$HOME/Library/LaunchAgents"
+agent="$folder/$label.plist"
+mkdir -p "$folder"
+tmp="$(mktemp "$folder/.music-rpc.XXXXXX")"
+trap 'rm -f "$tmp"' EXIT
+cp "scripts/$label.plist" "$tmp"
+/usr/bin/plutil -replace ProgramArguments.0 -string "$node_path" "$tmp"
+/usr/bin/plutil -replace ProgramArguments.1 -string "$PWD/music-rpc.ts" "$tmp"
+/usr/bin/plutil -replace WorkingDirectory -string "$PWD" "$tmp"
+/usr/bin/plutil -replace StandardErrorPath -string "$PWD/music-rpc.log" "$tmp"
+/usr/bin/plutil -lint "$tmp"
+if /bin/launchctl print "$domain/$label" >/dev/null 2>&1; then
+  /bin/launchctl bootout "$domain/$label"
+fi
+mv "$tmp" "$agent"
+/bin/launchctl bootstrap "$domain" "$agent"

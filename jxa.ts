@@ -9,7 +9,10 @@
  * This copy contains local modifications.
  */
 
-// deno-lint-ignore-file no-explicit-any
+import { execFile } from "node:child_process";
+import { promisify } from "node:util";
+
+const exec = promisify(execFile);
 
 /**
  * Runs a JXA function in a separate osascript process.
@@ -30,20 +33,21 @@ export function run<R>(
 }
 
 const runInOsascript = async (code: string, args: any[]) => {
-  const cmd = new Deno.Command("osascript", {
-    args: ["-l", "JavaScript", "-e", code],
-    env: { OSA_ARGS: JSON.stringify(args) },
-    stdin: "null",
-    stdout: "piped",
-    stderr: "piped",
-  });
-  const { stdout: output, stderr: error } = await cmd.output();
-
-  const decoder = new TextDecoder();
-
-  if (error.length) handleError(decoder.decode(error));
+  let output: string;
+  try {
+    const { stdout, stderr } = await exec("/usr/bin/osascript", ["-l", "JavaScript", "-e", code], {
+      env: { ...process.env, OSA_ARGS: JSON.stringify(args) },
+      maxBuffer: 8 * 1024 * 1024,
+    });
+    if (stderr.length) handleError(stderr);
+    output = stdout;
+  } catch (error) {
+    const detail = (error as { stderr?: string }).stderr;
+    if (detail) handleError(detail);
+    throw error;
+  }
   if (!output.length) return undefined;
-  const outStr = decoder.decode(output).trim();
+  const outStr = output.trim();
   try {
     return JSON.parse(outStr).result;
   } catch {

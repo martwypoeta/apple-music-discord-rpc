@@ -2,3 +2,5 @@
 /music-rpc.log
 
 /.vscode/
+
+/node_cache_v?.sqlite3*

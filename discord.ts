@@ -9,14 +9,14 @@
  * This copy contains local modifications.
  */
 
-export enum ActivityType {
-  Playing = 0,
-  Streaming = 1,
-  Listening = 2,
-  Watching = 3,
-  Custom = 4,
-  Competing = 5,
-}
+import { randomUUID } from "node:crypto";
+import { connect, type Socket } from "node:net";
+import { join } from "node:path";
+import { once } from "node:events";
+import type { Duplex } from "node:stream";
+
+export const ActivityType = { Playing: 0, Streaming: 1, Listening: 2, Custom: 4, Competing: 5 } as const;
+type ActivityType = typeof ActivityType[keyof typeof ActivityType];
 
 export interface Activity {
   /** Activity type, e.g. `ActivityType.Listening` for "Listening to X" */
@@ -57,13 +57,8 @@ export interface Activity {
   }[];
 }
 
-enum OpCode {
-  HANDSHAKE,
-  FRAME,
-  CLOSE,
-  PING,
-  PONG,
-}
+const OpCode = { HANDSHAKE: 0, FRAME: 1, CLOSE: 2, PING: 3, PONG: 4 } as const;
+type OpCode = typeof OpCode[keyof typeof OpCode];
 
 interface ClientOptions {
   id: string;
@@ -85,29 +80,61 @@ function encode(op: number, payloadString: string) {
 }
 
 function getIPCPath(id: number) {
-  if (id < 0 || id > 9) throw new RangeError(`IPC ID must be between 0-9`);
-
-  const suffix = `discord-ipc-${id}`;
-  const prefix = (Deno.env.get("XDG_RUNTIME_DIR") ?? Deno.env.get("TMPDIR") ??
-    Deno.env.get("TMP") ?? Deno.env.get("TEMP") ?? "/tmp") + "/";
-
-  return `${prefix}${suffix}`;
+  const directory = process.env.XDG_RUNTIME_DIR ?? process.env.TMPDIR ??
+    process.env.TMP ?? process.env.TEMP ?? "/tmp";
+  return join(directory, "discord-ipc-" + id);
 }
 
-async function findIPC(id = 0): Promise<Deno.Conn> {
-  const path = getIPCPath(id);
-  try {
-    return await Deno.connect({
-      path,
-      transport: "unix",
+async function findIPC(): Promise<Socket> {
+  for (let id = 0; id <= 9; id++) {
+    const socket = connect(getIPCPath(id));
+    // Keep an error listener between connect and the stream iterator.
+    socket.on("error", () => {});
+    try {
+      await once(socket, "connect");
+      return socket;
+    } catch {
+      socket.destroy();
+    }
+  }
+  throw new Error("No Discord IPC socket found");
+}
+
+export class NodeConnection {
+  #stream: Duplex;
+  #chunks: AsyncIterator<Buffer>;
+  #pending = Buffer.alloc(0);
+
+  constructor(stream: Duplex) {
+    this.#stream = stream;
+    this.#chunks = stream[Symbol.asyncIterator]();
+  }
+
+  async read(target: Uint8Array): Promise<number | null> {
+    if (!this.#pending.length) {
+      const chunk = await this.#chunks.next();
+      if (chunk.done) return null;
+      this.#pending = chunk.value;
+    }
+    const size = Math.min(target.length, this.#pending.length);
+    target.set(this.#pending.subarray(0, size));
+    this.#pending = this.#pending.subarray(size);
+    return size;
+  }
+
+  async write(data: Uint8Array): Promise<void> {
+    await new Promise<void>((resolve, reject) => {
+      this.#stream.write(data, (err) => err ? reject(err) : resolve());
     });
-  } catch (_) {
-    return findIPC(id + 1);
+  }
+
+  close() {
+    this.#stream.destroy();
   }
 }
 
 class DiscordIPC {
-  #ipcHandle: Deno.Conn;
+  #ipcHandle: NodeConnection;
   #_eventLoop!: Promise<void>;
   #breakEventLoop?: boolean;
   #header = new Uint8Array(8);
@@ -118,14 +145,14 @@ class DiscordIPC {
   >();
   #readyHandle?: PromiseController;
 
-  constructor(conn: Deno.Conn) {
+  constructor(conn: NodeConnection) {
     this.#ipcHandle = conn;
     this.#startEventLoop();
   }
 
   static async connect() {
     const conn = await findIPC();
-    return new DiscordIPC(conn);
+    return new DiscordIPC(new NodeConnection(conn));
   }
 
   #startEventLoop() {
@@ -135,8 +162,12 @@ class DiscordIPC {
           if (this.#breakEventLoop === true) break;
           await this.#read();
         }
-      } catch (_) {
+      } catch (error) {
         this.#breakEventLoop = true;
+        this.#readyHandle?.reject(error);
+        this.#readyHandle = undefined;
+        for (const handle of this.#commandQueue.values()) handle.reject(error);
+        this.#commandQueue.clear();
       }
     })();
   }
@@ -156,7 +187,7 @@ class DiscordIPC {
 
     let nonce: string;
     if (typeof payload.nonce === "undefined") {
-      nonce = crypto.randomUUID();
+      nonce = randomUUID();
       Object.defineProperty(payload, "nonce", {
         value: nonce,
       });
@@ -187,7 +218,7 @@ class DiscordIPC {
     args: T2,
   ): Promise<T> {
     return new Promise((resolve, reject) => {
-      const nonce = crypto.randomUUID();
+      const nonce = randomUUID();
       this.#commandQueue.set(nonce, { resolve, reject });
       this.send(OpCode.FRAME, {
         cmd,
@@ -232,6 +263,7 @@ class DiscordIPC {
     const op = this.#headerView.getInt32(0, true) as OpCode;
     const payloadLength = this.#headerView.getInt32(4, true);
 
+    if (payloadLength < 0 || payloadLength > 1_048_576) throw new Error("Invalid Discord IPC frame length");
     const data = new Uint8Array(payloadLength);
     let bodyRead = 0;
     while (bodyRead < payloadLength) {
@@ -240,6 +272,15 @@ class DiscordIPC {
       bodyRead += read;
     }
 
+    if (op === OpCode.PING) {
+      const pong = this.#header.slice();
+      new DataView(pong.buffer).setInt32(0, OpCode.PONG, true);
+      const frame = new Uint8Array(pong.length + data.length);
+      frame.set(pong);
+      frame.set(data, pong.length);
+      await this.#ipcHandle.write(frame);
+      return;
+    }
     const payload = JSON.parse(new TextDecoder().decode(data));
 
     const handle = this.#commandQueue.get(payload.nonce);
@@ -267,7 +308,8 @@ class DiscordIPC {
 export class Client {
   ipc?: DiscordIPC;
 
-  constructor(public options: ClientOptions) {}
+  options: ClientOptions;
+  constructor(options: ClientOptions) { this.options = options; }
 
   async connect() {
     this.ipc = await DiscordIPC.connect();
@@ -284,7 +326,7 @@ export class Client {
     >(
       "SET_ACTIVITY",
       {
-        pid: Deno.pid,
+        pid: process.pid,
         activity,
       },
     );

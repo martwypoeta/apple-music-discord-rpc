@@ -1,9 +1,14 @@
-#!/usr/bin/env deno run --allow-env --allow-run --allow-net --allow-read --allow-write --unstable-kv
-import { Activity, ActivityType, Client } from "./discord.ts";
+#!/usr/bin/env node
+import { execFile } from "node:child_process";
+import { promisify } from "node:util";
+import { type Activity, ActivityType, Client } from "./discord.ts";
+import { Cache } from "./cache.ts";
 import { run } from "./jxa.ts";
 
+const exec = promisify(execFile);
+
 //#region RPC
-class AppleMusicDiscordRPC {
+export class AppleMusicDiscordRPC {
   static readonly CLIENT_IDS: Record<iTunesAppName, string> = {
     iTunes: "979297966739300416",
     Music: "773825528921849856",
@@ -11,15 +16,17 @@ class AppleMusicDiscordRPC {
   // Increment after TrackExtras or lookup logic updates.
   static readonly KV_VERSION = 4;
 
-  /**
-   * @private Use `AppleMusicDiscordRPC.create()` instead.
-   */
-  constructor(
-    private readonly appName: iTunesAppName,
-    private readonly rpc: Client,
-    private readonly kv: Deno.Kv,
-    private readonly defaultTimeout: number = 15 * 1000,
-  ) {}
+  private readonly appName: iTunesAppName;
+  private readonly rpc: Client;
+  private readonly kv: Cache;
+  private readonly defaultTimeout: number;
+
+  constructor(appName: iTunesAppName, rpc: Client, kv: Cache, defaultTimeout = 15 * 1000) {
+    this.appName = appName;
+    this.rpc = rpc;
+    this.kv = kv;
+    this.defaultTimeout = defaultTimeout;
+  }
 
   async run(): Promise<void> {
     while (true) {
@@ -65,8 +72,8 @@ class AppleMusicDiscordRPC {
     }
   }
 
-  async setActivity(): Promise<number> {
-    const status = await getMusicStatus(this.appName);
+  async setActivity(status?: iTunesStatus): Promise<number> {
+    status ??= await getMusicStatus(this.appName);
     console.log("status:", status);
 
     if (!status.running) {
@@ -179,14 +186,12 @@ class AppleMusicDiscordRPC {
     const macOSVersion = await this.getMacOSVersion();
     const appName: iTunesAppName = macOSVersion >= 10.15 ? "Music" : "iTunes";
     const rpc = new Client({ id: this.CLIENT_IDS[appName] });
-    const kv = await Deno.openKv(`cache_v${this.KV_VERSION}.sqlite3`);
+    const kv = new Cache(`node_cache_v${this.KV_VERSION}.sqlite3`);
     return new this(appName, rpc, kv, ...opts);
   }
 
   static async getMacOSVersion(): Promise<number> {
-    const cmd = new Deno.Command("sw_vers", { args: ["-productVersion"] });
-    const output = await cmd.output();
-    const decoded = new TextDecoder().decode(output.stdout);
+    const { stdout: decoded } = await exec("/usr/bin/sw_vers", ["-productVersion"]);
     const version = parseFloat(decoded.match(/\d+\.\d+/)![0]);
     return version;
   }
@@ -216,7 +221,6 @@ function sleep(ms: number): Promise<void> {
 //#endregion
 
 //#region JXA
-// deno-lint-ignore no-explicit-any
 declare const Application: (name: string) => any;
 
 function isDiscordRunning(): Promise<boolean> {
@@ -585,7 +589,9 @@ interface iTunesSearchResult {
 }
 //#endregion
 
-if (import.meta.main) {
+if (import.meta.main && process.argv.includes("--help")) {
+  console.log("Usage: music-rpc [--help]\nApple Music Discord Rich Presence for macOS (Node.js 24+)");
+} else if (import.meta.main) {
   const client = await AppleMusicDiscordRPC.create();
   await client.run();
 }

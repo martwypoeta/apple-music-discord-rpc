@@ -4,16 +4,9 @@ A Node.js 24+ port of [NextFire/apple-music-discord-rpc 0.18.2](https://github.c
 
 When Apple has no catalog cover, the original fallback uploads embedded artwork to Litterbox by Catbox for one hour. No bot token or separate Discord application is needed.
 
-## Homebrew
-
-```sh
-brew install martwypoeta/tap/apple-music-discord-rpc
-brew services restart apple-music-discord-rpc
-```
-
-If you installed an earlier revision of this tap, use `brew upgrade martwypoeta/tap/apple-music-discord-rpc` first. Use one Rich Presence service at a time. Open the Discord desktop app, enable activity sharing, play a song, and grant macOS Automation permission if prompted.
-
 ## Run from source
+
+Use one Rich Presence service at a time. Open the Discord desktop app, enable activity sharing, play a song, and grant macOS Automation permission if prompted.
 
 Run `node music-rpc.ts` in the checkout, or `./scripts/install.sh` to launch it at login. To remove the manually installed service, run `./scripts/uninstall.sh`. Node uses its own SQLite cache; it does not overwrite the Deno cache.
 

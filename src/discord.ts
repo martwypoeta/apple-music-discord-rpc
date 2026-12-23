@@ -341,6 +341,7 @@ export class Client {
   }
 
   close() {
-    this.ipc!.close();
+    this.ipc?.close();
+    this.ipc = undefined;
   }
 }

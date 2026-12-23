@@ -1,13 +1,21 @@
-# Apple Music Discord RPC (Node.js)
+# Apple Music Discord RPC
 
-A Node.js 24+ port of [NextFire/apple-music-discord-rpc 0.18.2](https://github.com/NextFire/apple-music-discord-rpc/releases/tag/0.18.2), under the original MIT license. It keeps NextFire's Discord application IDs, Apple Music/iTunes playback logic, links, artwork lookup, and background polling. No Deno or npm dependencies. Requires a Mac supported by Node.js 24; legacy iTunes logic is inherited but is not tested on older macOS releases.
+Show your current Apple Music track, artist, artwork and playback progress on your Discord profile. This is a Node.js port of [NextFire's Apple Music Discord RPC](https://github.com/NextFire/apple-music-discord-rpc/releases/tag/0.18.2) under the MIT license.
 
-When Apple has no catalog cover, the original fallback uploads embedded artwork to Litterbox by Catbox for one hour. No bot token or separate Discord application is needed.
+## Run on macOS
 
-## Run from source
+Use Node.js 24 or newer and pnpm. There are no runtime dependencies to install.
 
-Use one Rich Presence service at a time. Open the Discord desktop app, enable activity sharing, play a song, and grant macOS Automation permission if prompted.
+1. Open the Discord desktop app and enable activity sharing.
+2. Run `pnpm start` from the repository root.
+3. Play a song in Music and allow Automation access if macOS asks.
 
-Run `node music-rpc.ts` in the checkout, or `./scripts/install.sh` to launch it at login. To remove the manually installed service, run `./scripts/uninstall.sh`. Node uses its own SQLite cache; it does not overwrite the Deno cache.
+Press Ctrl+C to stop. If Discord restarts, the service reconnects automatically.
 
-Run `npm test` to verify the port without Apple Music, Discord, or external traffic.
+## Start at login
+
+Stop any other copy first. Run `./scripts/install.sh` to register a launch agent. Keep the checkout in place because the agent runs `music-rpc.ts` directly with Node. Run `./scripts/uninstall.sh` to remove it.
+
+## Artwork and privacy
+
+The service searches Apple's catalog for track links and artwork. If no cover is available, it uploads embedded artwork to [Litterbox](https://litterbox.catbox.moe/) for one hour. Lookup results are cached locally in SQLite.

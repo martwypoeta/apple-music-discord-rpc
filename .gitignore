@@ -1,6 +1,4 @@
-/cache_v?.sqlite3*
-/music-rpc.log
-
+/node_modules/
 /.vscode/
-
-/node_cache_v?.sqlite3*
+/music-rpc.log
+/node_cache_v*.sqlite3*
